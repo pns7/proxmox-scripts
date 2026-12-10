@@ -15,9 +15,9 @@ HOSTNAME_CT="zabbix"
 CORES="2"
 RAM="4096"
 SWAP="512"
-DISK="8"
+DISK="20"
 BRIDGE="vmbr0"
-IP_MODE="dhcp"      # dhcp ou static
+IP_MODE="dhcp"
 IP_CIDR=""
 GATEWAY=""
 VLAN=""
@@ -43,9 +43,24 @@ ask() { # ask VAR "Pergunta" "padrão"
 }
 
 ask_password() {
-  local __v
-  __v=$(whiptail --backtitle "$BACKTITLE" --title "$APP" --passwordbox "Senha do root do container (vazio = sem senha, acesso apenas via 'pct enter'):" 10 64 "" 3>&1 1>&2 2>&3) || cancel
-  ROOT_PASS="$__v"
+  local p1 p2
+  while true; do
+    p1=$(whiptail --backtitle "$BACKTITLE" --title "$APP" --passwordbox "Senha do root do container (vazio = sem senha, acesso apenas via 'pct enter'):" 10 64 "" 3>&1 1>&2 2>&3) || cancel
+    if [[ -z "$p1" ]]; then
+      ROOT_PASS=""
+      return
+    fi
+    if [[ ${#p1} -lt 5 ]]; then
+      whiptail --backtitle "$BACKTITLE" --msgbox "A senha deve ter pelo menos 5 caracteres." 8 56
+      continue
+    fi
+    p2=$(whiptail --backtitle "$BACKTITLE" --title "$APP" --passwordbox "Confirme a senha do root:" 10 64 "" 3>&1 1>&2 2>&3) || cancel
+    if [[ "$p1" == "$p2" ]]; then
+      ROOT_PASS="$p1"
+      return
+    fi
+    whiptail --backtitle "$BACKTITLE" --msgbox "As senhas não conferem. Tente novamente." 8 50
+  done
 }
 
 id_in_use() {
@@ -132,6 +147,8 @@ advanced_settings() {
 command -v pct >/dev/null || err "Este script deve ser executado em um host Proxmox VE."
 command -v whiptail >/dev/null || err "whiptail não encontrado."
 
+ARCH="$(dpkg --print-architecture)"   # amd64 ou arm64
+
 # ---------- Menu inicial ----------
 MODE=$(whiptail --backtitle "$BACKTITLE" --title "$APP" --menu "Escolha o modo de instalação:" 14 64 2 \
   "default" "Configurações padrão (pergunta só o ID)" \
@@ -147,7 +164,7 @@ fi
 TEMPLATE_STORAGE="$(pvesm status -content vztmpl | awk 'NR>1{print $1}' | head -n1)"
 [[ -n "$TEMPLATE_STORAGE" ]] || err "Nenhum storage com suporte a templates (vztmpl) encontrado."
 
-# ---------- Monta a configuração de rede ----------
+# ---------- Rede ----------
 NET0="name=eth0,bridge=${BRIDGE}"
 if [[ "$IP_MODE" == "static" ]]; then
   NET0+=",ip=${IP_CIDR},gw=${GATEWAY}"
@@ -157,7 +174,7 @@ fi
 [[ -n "$VLAN" ]] && NET0+=",tag=${VLAN}"
 [[ -n "$MTU" ]] && NET0+=",mtu=${MTU}"
 
-# ---------- Resumo e confirmação ----------
+# ---------- Resumo ----------
 SUMMARY="ID: ${CTID}
 Hostname: ${HOSTNAME_CT}
 vCPU: ${CORES} | RAM: ${RAM} MB | Swap: ${SWAP} MB | Disco: ${DISK} GB
@@ -165,18 +182,24 @@ Storage: ${STORAGE}
 Rede: ${NET0}
 DNS: ${DNS:-padrão do host} | Domain: ${SEARCHDOMAIN:-padrão do host}
 Privilegiado: $([[ "$UNPRIVILEGED" == "1" ]] && echo não || echo sim)
-Senha root: $([[ -n "$ROOT_PASS" ]] && echo definida || echo não definida)"
+Senha root: $([[ -n "$ROOT_PASS" ]] && echo definida || echo não definida)
+Arquitetura: ${ARCH}"
 
-whiptail --backtitle "$BACKTITLE" --title "Confirmar criação" --yesno "${SUMMARY}\n\nCriar o container com estas configurações?" 20 70 || cancel
+whiptail --backtitle "$BACKTITLE" --title "Confirmar criação" --yesno "${SUMMARY}\n\nCriar o container com estas configurações?" 21 70 || cancel
 
-# ---------- Template Debian 13 ----------
-msg "Atualizando lista de templates..."
-pveam update >/dev/null
-TEMPLATE="$(pveam available --section system | awk '{print $2}' | grep '^debian-13-standard' | sort -V | tail -n1)"
-[[ -n "$TEMPLATE" ]] || err "Template Debian 13 não encontrado. Atualize o Proxmox."
+# ---------- Template Debian 13 (arquitetura do host) ----------
+# 1) Procura template local já baixado, com a mesma arquitetura do host
+TEMPLATE="$(pveam list "$TEMPLATE_STORAGE" | awk '{print $1}' | sed 's|.*/||' \
+  | grep -E "^debian-13-standard_.*_${ARCH}\.tar\.(zst|gz|xz)$" | sort -V | tail -n1 || true)"
 
-if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$TEMPLATE"; then
-  msg "Baixando template ${TEMPLATE}..."
+if [[ -n "$TEMPLATE" ]]; then
+  msg "Usando template local existente: ${TEMPLATE}"
+else
+  msg "Template Debian 13 (${ARCH}) não encontrado localmente. Baixando..."
+  pveam update >/dev/null
+  TEMPLATE="$(pveam available --section system | awk '{print $2}' \
+    | grep -E "^debian-13-standard_.*_${ARCH}\.tar\.(zst|gz|xz)$" | sort -V | tail -n1 || true)"
+  [[ -n "$TEMPLATE" ]] || err "Template Debian 13 (${ARCH}) não encontrado. Atualize o Proxmox."
   pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
 fi
 
