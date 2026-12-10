@@ -7,6 +7,8 @@ export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
 APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
+TIMEZONE="${TIMEZONE:-America/Sao_Paulo}"
+
 log() { echo -e "\e[1;34m[zabbix]\e[0m $*"; }
 
 log "Atualizando sistema e instalando dependências..."
@@ -21,6 +23,14 @@ locale-gen
 update-locale LANG=en_US.UTF-8
 export LANG=en_US.UTF-8
 unset LC_ALL
+
+log "Configurando fuso horário (${TIMEZONE})..."
+if [ -f "/usr/share/zoneinfo/${TIMEZONE}" ]; then
+  ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
+  echo "${TIMEZONE}" > /etc/timezone
+else
+  log "Aviso: fuso ${TIMEZONE} não encontrado, mantendo o atual."
+fi
 
 log "Adicionando repositório Zabbix 8.0 LTS..."
 wget -q https://repo.zabbix.com/zabbix/8.0/release/debian/pool/main/z/zabbix-release/zabbix-release_latest_8.0+debian13_all.deb -O /tmp/zabbix-release.deb
@@ -59,6 +69,10 @@ zcat /usr/share/zabbix/sql-scripts/mysql/server.sql.gz | \
 
 mysql -uroot -e "SET GLOBAL log_bin_trust_function_creators = 0;"
 
+log "Ajustando fuso horário padrão do frontend..."
+mysql -uroot zabbix -e "UPDATE config SET default_timezone='${TIMEZONE}';" 2>/dev/null \
+  || log "Aviso: não foi possível ajustar o fuso do frontend (ajuste em Administration > General > GUI)."
+
 log "Configurando Zabbix server..."
 CONF=/etc/zabbix/zabbix_server.conf
 sed -i '/^DBPassword=/d;/^# DBPassword=/d' "$CONF"
@@ -82,6 +96,32 @@ chmod 600 /root/zabbix.creds
 log "Iniciando serviços..."
 systemctl restart zabbix-server zabbix-agent2 apache2
 systemctl enable zabbix-server zabbix-agent2 apache2
+
+log "Configurando mensagem de login..."
+cat > /etc/profile.d/00_lxc-details.sh <<'MOTD_EOF'
+#!/bin/bash
+[[ $- != *i* ]] && return
+
+GN=$'\e[1;33m'
+GR=$'\e[32m'
+GB=$'\e[1;92m'
+RS=$'\e[0m'
+
+OS_NAME=$(. /etc/os-release && echo "$PRETTY_NAME")
+HOST=$(hostname)
+IP=$(hostname -I | awk '{print $1}')
+
+echo -e "\n${GB}Zabbix 8.0 LTS LXC Container${RS}"
+echo -e "    🌐   ${GN}Provided by: ${GR}pns7 ${GN}| GitHub: ${GR}https://github.com/pns7/proxmox-scripts${RS}"
+echo ""
+echo -e "    🖥️   ${GN}OS: ${GR}${OS_NAME}${RS}"
+echo -e "    🏠   ${GN}Hostname: ${GR}${HOST}${RS}"
+echo -e "    💡   ${GN}IP Address: ${GR}${IP}${RS}"
+echo -e "    🌍   ${GN}Web: ${GR}http://${IP}/zabbix${RS}"
+echo -e "    🔑   ${GN}Credenciais DB: ${GR}cat /root/zabbix.creds${RS}"
+MOTD_EOF
+chmod +x /etc/profile.d/00_lxc-details.sh
+: > /etc/motd
 
 log "Limpando..."
 apt-get autoremove -y
