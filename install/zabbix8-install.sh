@@ -3,18 +3,24 @@
 
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C.UTF-8
+export LANG=C.UTF-8
+APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
 log() { echo -e "\e[1;34m[zabbix]\e[0m $*"; }
 
 log "Atualizando sistema e instalando dependências..."
 apt-get update -y
-apt-get upgrade -y
-apt-get install -y wget curl ca-certificates gnupg fping locales openssl mariadb-server apache2
+apt-get upgrade "${APT_OPTS[@]}"
+apt-get install "${APT_OPTS[@]}" wget curl ca-certificates gnupg fping locales openssl mariadb-server apache2
 
 log "Configurando locale..."
-sed -i 's/^# *|$en_US.UTF-8 UTF-8$|/\1/' /etc/locale.gen
-sed -i 's/^# *|$pt_BR.UTF-8 UTF-8$|/\1/' /etc/locale.gen
+sed -i 's/^# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+sed -i 's/^# pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen
 locale-gen
+update-locale LANG=en_US.UTF-8
+export LANG=en_US.UTF-8
+unset LC_ALL
 
 log "Adicionando repositório Zabbix 8.0 LTS..."
 wget -q https://repo.zabbix.com/zabbix/8.0/release/debian/pool/main/z/zabbix-release/zabbix-release_latest_8.0+debian13_all.deb -O /tmp/zabbix-release.deb
@@ -23,16 +29,16 @@ rm -f /tmp/zabbix-release.deb
 apt-get update -y
 
 log "Instalando Zabbix server, frontend, Apache conf e Agent 2..."
-apt-get install -y zabbix-server-mysql zabbix-frontend-php zabbix-apache-conf zabbix-sql-scripts zabbix-agent2
+apt-get install "${APT_OPTS[@]}" zabbix-server-mysql zabbix-frontend-php zabbix-apache-conf zabbix-sql-scripts zabbix-agent2
 
-log "Instalando plugins do Agent 2..."
-apt-get install -y zabbix-agent2-plugin-mongodb zabbix-agent2-plugin-mssql zabbix-agent2-plugin-postgresql \
+log "Instalando plugins do Agent 2 (opcionais)..."
+apt-get install "${APT_OPTS[@]}" zabbix-agent2-plugin-mongodb zabbix-agent2-plugin-mssql zabbix-agent2-plugin-postgresql \
   || log "Aviso: alguns plugins do Agent 2 não puderam ser instalados (opcionais)."
 
 log "Iniciando banco de dados..."
 systemctl enable --now mariadb
-for i in {1..30}; do
-  mysqladmin ping --silent && break
+for i in $(seq 1 30); do
+  if mysqladmin ping --silent; then break; fi
   sleep 2
 done
 
@@ -54,14 +60,12 @@ zcat /usr/share/zabbix/sql-scripts/mysql/server.sql.gz | \
 mysql -uroot -e "SET GLOBAL log_bin_trust_function_creators = 0;"
 
 log "Configurando Zabbix server..."
-if grep -qE '^\s*#?\s*DBPassword=' /etc/zabbix/zabbix_server.conf; then
-  sed -i "s|^\s*#\?\s*DBPassword=.*|DBPassword=${DB_PASS}|" /etc/zabbix/zabbix_server.conf
-else
-  echo "DBPassword=${DB_PASS}" >> /etc/zabbix/zabbix_server.conf
-fi
-
+CONF=/etc/zabbix/zabbix_server.conf
+sed -i '/^DBPassword=/d;/^# DBPassword=/d' "$CONF"
+echo "DBPassword=${DB_PASS}" >> "$CONF"
 if command -v fping >/dev/null 2>&1; then
-  sed -i "s|^\s*#\?\s*FpingLocation=.*|FpingLocation=$(command -v fping)|" /etc/zabbix/zabbix_server.conf
+  sed -i '/^FpingLocation=/d;/^# FpingLocation=/d' "$CONF"
+  echo "FpingLocation=$(command -v fping)" >> "$CONF"
 fi
 
 log "Salvando credenciais em /root/zabbix.creds..."
